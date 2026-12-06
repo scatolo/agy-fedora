@@ -9,6 +9,10 @@ on:
         description: 'URL manuale del tarball (lascia vuoto per rilevamento automatico)'
         required: false
         default: ''
+      iteration:
+        description: 'Iterazione/release RPM (es. 2 per ricompilare la stessa versione)'
+        required: false
+        default: '1'
 
 permissions:
   contents: write
@@ -44,16 +48,24 @@ jobs:
           fi
 
           VERSION=$(echo "$HUB_VER" | cut -d- -f1)
+          ITERATION="${{ inputs.iteration || '1' }}"
+          if [ "$ITERATION" = "1" ]; then
+            TAG="v${VERSION}"
+          else
+            TAG="v${VERSION}-${ITERATION}"
+          fi
           echo "url=$URL" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Trovata versione $VERSION ($URL)"
+          echo "iteration=$ITERATION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Trovata versione $VERSION (release $ITERATION, tag $TAG) ($URL)"
 
       - name: Controlla se la release esiste già
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v${{ steps.fetch.outputs.version }}"
+          TAG="${{ steps.fetch.outputs.tag }}"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
@@ -68,31 +80,69 @@ jobs:
           sudo gem install --no-document fpm
 
           curl -fL "${{ steps.fetch.outputs.url }}" -o antigravity.tar.gz
-          mkdir -p extracted pkg/opt/antigravity pkg/usr/bin pkg/usr/share/applications out
+          mkdir -p extracted pkg/opt/antigravity pkg/usr/bin pkg/usr/share/applications pkg/usr/share/icons/hicolor/512x512/apps out
           tar -xzf antigravity.tar.gz -C extracted --strip-components=1
 
           cp -a extracted/. pkg/opt/antigravity/
           ln -s /opt/antigravity/antigravity pkg/usr/bin/antigravity
 
+          ICON_DEST="pkg/usr/share/icons/hicolor/512x512/apps/antigravity.png"
+          python3 - "$ICON_DEST" << 'PYEOF'
+          import json, os, shutil, struct, sys
+
+          dest = sys.argv[1]
+          asar_path = "extracted/resources/app.asar"
+          unpacked_icon = "extracted/resources/app.asar.unpacked/icon.png"
+          legacy_icon = "extracted/resources/app/resources/linux/code.png"
+
+          if os.path.isfile(unpacked_icon):
+              shutil.copyfile(unpacked_icon, dest)
+          elif os.path.isfile(asar_path):
+              with open(asar_path, "rb") as f:
+                  header_pickle = f.read(16)
+                  header_size = struct.unpack("<I", header_pickle[4:8])[0]
+                  json_size = struct.unpack("<I", header_pickle[12:16])[0]
+                  header = json.loads(f.read(json_size).decode("utf-8"))
+                  entry = header.get("files", {}).get("icon.png")
+                  if not entry or "offset" not in entry:
+                      raise SystemExit("icon.png non trovata in app.asar")
+                  f.seek(8 + header_size + int(entry["offset"]))
+                  with open(dest, "wb") as out_f:
+                      out_f.write(f.read(entry["size"]))
+          elif os.path.isfile(legacy_icon):
+              shutil.copyfile(legacy_icon, dest)
+          else:
+              raise SystemExit("Nessuna icona trovata nel tarball di Antigravity")
+          PYEOF
+          chmod 644 "$ICON_DEST"
+
           cat << 'EOF' > pkg/usr/share/applications/antigravity.desktop
           [Desktop Entry]
           Name=Google Antigravity
+          Comment=Agentic Desktop Application
           Exec=/usr/bin/antigravity %U
-          Icon=/opt/antigravity/resources/app/resources/linux/code.png
+          Icon=antigravity
+          Terminal=false
           Type=Application
           Categories=Development;IDE;
-          StartupWMClass=Antigravity
+          StartupNotify=true
+          StartupWMClass=antigravity
+          MimeType=x-scheme-handler/antigravity;
           EOF
+          chmod 644 pkg/usr/share/applications/antigravity.desktop
 
           fpm -s dir -t rpm \
             -n antigravity \
             -v "${{ steps.fetch.outputs.version }}" \
-            --iteration 1 \
+            --iteration "${{ steps.fetch.outputs.iteration }}" \
             -a x86_64 \
             --description "Google Antigravity IDE" \
             -C pkg \
             -p out/ \
-            opt/antigravity usr/bin/antigravity usr/share/applications/antigravity.desktop
+            opt/antigravity \
+            usr/bin/antigravity \
+            usr/share/applications/antigravity.desktop \
+            usr/share/icons/hicolor/512x512/apps/antigravity.png
 
       - name: Firma RPM con GPG
         id: sign
@@ -121,7 +171,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v${{ steps.fetch.outputs.version }}"
+          TAG="${{ steps.fetch.outputs.tag }}"
           gh release create "$TAG" out/*.rpm \
             --repo "${{ github.repository }}" \
             --title "Antigravity $TAG" \
@@ -130,7 +180,7 @@ jobs:
       - name: Genera e pubblica indice DNF (branch repodata)
         if: steps.check.outputs.exists == 'false'
         run: |
-          TAG="v${{ steps.fetch.outputs.version }}"
+          TAG="${{ steps.fetch.outputs.tag }}"
           KEY_ID="${{ steps.sign.outputs.key_id }}"
 
           createrepo_c \
