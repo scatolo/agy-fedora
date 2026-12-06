@@ -64,7 +64,7 @@ jobs:
         if: steps.check.outputs.exists == 'false'
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm createrepo-c ruby ruby-dev build-essential
+          sudo apt-get install -y rpm createrepo-c gnupg ruby ruby-dev build-essential
           sudo gem install --no-document fpm
 
           curl -fL "${{ steps.fetch.outputs.url }}" -o antigravity.tar.gz
@@ -94,6 +94,28 @@ jobs:
             -p out/ \
             opt/antigravity usr/bin/antigravity usr/share/applications/antigravity.desktop
 
+      - name: Firma RPM con GPG
+        id: sign
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "Secret GPG_PRIVATE_KEY mancante!"
+            exit 1
+          fi
+
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')
+          echo "key_id=$KEY_ID" >> "$GITHUB_OUTPUT"
+
+          cat << EOF > ~/.rpmmacros
+          %_gpg_name $KEY_ID
+          %__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --no-secmem-warning -u "%{_gpg_name}" -sbo %{__signature_filename} %{__plaintext_filename}
+          EOF
+
+          rpmsign --addsign out/*.rpm
+
       - name: Pubblica RPM su GitHub Releases
         if: steps.check.outputs.exists == 'false'
         env:
@@ -103,23 +125,29 @@ jobs:
           gh release create "$TAG" out/*.rpm \
             --repo "${{ github.repository }}" \
             --title "Antigravity $TAG" \
-            --notes "Build automatica da ${{ steps.fetch.outputs.url }}"
+            --notes "Build automatica firmata GPG da ${{ steps.fetch.outputs.url }}"
 
       - name: Genera e pubblica indice DNF (branch repodata)
         if: steps.check.outputs.exists == 'false'
         run: |
           TAG="v${{ steps.fetch.outputs.version }}"
+          KEY_ID="${{ steps.sign.outputs.key_id }}"
+
           createrepo_c \
             --baseurl "https://github.com/${{ github.repository }}/releases/download/${TAG}/" \
             out/
 
+          gpg --batch --yes --pinentry-mode loopback --detach-sign --armor -u "$KEY_ID" out/repodata/repomd.xml
+          gpg --armor --export "$KEY_ID" > out/RPM-GPG-KEY-antigravity
+
           mkdir -p repo_publish
           cp -r out/repodata repo_publish/
+          cp out/RPM-GPG-KEY-antigravity repo_publish/
 
           cd repo_publish
           git init -b repodata
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add repodata
-          git commit -m "Update DNF repodata for $TAG"
+          git add repodata RPM-GPG-KEY-antigravity
+          git commit -m "Update signed DNF repodata for $TAG"
           git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" repodata
