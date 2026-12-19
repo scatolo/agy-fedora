@@ -84,7 +84,14 @@ jobs:
           tar -xzf antigravity.tar.gz -C extracted --strip-components=1
 
           cp -a extracted/. pkg/opt/antigravity/
-          ln -s /opt/antigravity/antigravity pkg/usr/bin/antigravity
+          if [ -x pkg/opt/antigravity/antigravity-app ]; then
+            ln -s /opt/antigravity/antigravity-app pkg/usr/bin/antigravity
+          elif [ -x pkg/opt/antigravity/antigravity ]; then
+            ln -s /opt/antigravity/antigravity pkg/usr/bin/antigravity
+          else
+            echo "Eseguibile principale non trovato in pkg/opt/antigravity"
+            exit 1
+          fi
 
           ICON_DEST="pkg/usr/share/icons/hicolor/512x512/apps/antigravity.png"
           python3 - "$ICON_DEST" << 'PYEOF'
