@@ -85,13 +85,15 @@ jobs:
 
           cp -a extracted/. pkg/opt/antigravity/
           if [ -x pkg/opt/antigravity/antigravity-app ]; then
-            ln -s /opt/antigravity/antigravity-app pkg/usr/bin/antigravity
+            BIN_NAME="antigravity-app"
           elif [ -x pkg/opt/antigravity/antigravity ]; then
-            ln -s /opt/antigravity/antigravity pkg/usr/bin/antigravity
+            BIN_NAME="antigravity"
           else
             echo "Eseguibile principale non trovato in pkg/opt/antigravity"
             exit 1
           fi
+
+          ln -s "/opt/antigravity/${BIN_NAME}" pkg/usr/bin/antigravity
 
           ICON_DEST="pkg/usr/share/icons/hicolor/512x512/apps/antigravity.png"
           python3 - "$ICON_DEST" << 'PYEOF'
@@ -123,7 +125,7 @@ jobs:
           PYEOF
           chmod 644 "$ICON_DEST"
 
-          cat << 'EOF' > pkg/usr/share/applications/antigravity.desktop
+          cat << EOF > pkg/usr/share/applications/antigravity.desktop
           [Desktop Entry]
           Name=Google Antigravity
           Comment=Agentic Desktop Application
@@ -133,7 +135,7 @@ jobs:
           Type=Application
           Categories=Development;IDE;
           StartupNotify=true
-          StartupWMClass=antigravity
+          StartupWMClass=${BIN_NAME}
           MimeType=x-scheme-handler/antigravity;
           EOF
           chmod 644 pkg/usr/share/applications/antigravity.desktop
